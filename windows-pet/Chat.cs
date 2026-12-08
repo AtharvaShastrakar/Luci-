@@ -351,7 +351,7 @@ namespace Luci
         // ---------------------------------------------------------------- window
         public void OpenWindow()
         {
-            if (Window == null || Window.IsDisposed) Window = new ChatForm(this, pet.AppIcon);
+            if (Window == null || Window.IsDisposed) Window = new ChatForm(this, pet.AppIcon, pet.Face(96));
             Window.ShowAndFocus();
             Unread = 0;
         }
@@ -399,19 +399,19 @@ namespace Luci
             get { return Visible && WindowState != FormWindowState.Minimized && Form.ActiveForm == this && chatPanel.Visible; }
         }
 
-        public ChatForm(ChatCenter center, Icon icon)
+        public ChatForm(ChatCenter center, Icon icon, Bitmap face)
         {
             this.center = center;
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
             Text = "Luci Chat";
-            if (icon != null) Icon = icon;
+            if (icon != null) try { Icon = icon; } catch { }
             Font = new Font("Segoe UI", 9.5f);
             ClientSize = new Size(S(380), S(560));
             MinimumSize = new Size(S(320), S(460));
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.White;
-            BuildChat(icon);
-            BuildPair(icon);
+            BuildChat(face);
+            BuildPair(face);
             Controls.Add(chatPanel);
             Controls.Add(pairPanel);
             RefreshAll();
@@ -436,13 +436,13 @@ namespace Luci
             return b;
         }
 
-        void BuildChat(Icon icon)
+        void BuildChat(Bitmap faceImage)
         {
             chatPanel.Dock = DockStyle.Fill;
 
             var header = new Panel { Dock = DockStyle.Top, Height = S(58), BackColor = Color.FromArgb(246, 249, 252) };
             var face = new PictureBox { Left = S(12), Top = S(10), Width = S(38), Height = S(38), SizeMode = PictureBoxSizeMode.Zoom };
-            if (icon != null) face.Image = new Icon(icon, S(48), S(48)).ToBitmap();
+            face.Image = faceImage;
             header.Controls.Add(face);
             nameLabel.SetBounds(S(58), S(9), S(240), S(22));
             nameLabel.Font = new Font("Segoe UI", 11.5f, FontStyle.Bold);
@@ -510,7 +510,7 @@ namespace Luci
             return l;
         }
 
-        void BuildPair(Icon icon)
+        void BuildPair(Bitmap faceImage)
         {
             pairPanel.Dock = DockStyle.Fill;
             pairPanel.AutoScroll = true;
@@ -523,7 +523,7 @@ namespace Luci
             };
 
             var pic = new PictureBox { Left = S(128), Top = 0, Width = S(64), Height = S(64), SizeMode = PictureBoxSizeMode.Zoom };
-            if (icon != null) pic.Image = new Icon(icon, S(64), S(64)).ToBitmap();
+            pic.Image = faceImage;
             pairBox.Controls.Add(pic);
             var title = AddLabel(pairBox, "Luci Chat", 70, 32, false);
             title.Font = new Font("Segoe UI", 15f, FontStyle.Bold);
@@ -918,6 +918,19 @@ namespace Luci
         double bubbleUntil;
 
         public Icon AppIcon { get { return tray != null ? tray.Icon : null; } }
+
+        /// Luci's face cut straight from the sprite sheet, crisp at any size
+        public Bitmap Face(int px)
+        {
+            var bmp = new Bitmap(px, px, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(sheet, new Rectangle(0, 0, px, px), new Rectangle(10, 12, 36, 36), GraphicsUnit.Pixel);
+            }
+            return bmp;
+        }
 
         bool CanStartMail
         {

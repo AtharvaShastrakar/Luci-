@@ -34,6 +34,10 @@ namespace Luci
             {
                 if (!created) return; // already running
                 try { SetProcessDPIAware(); } catch { }
+                // A hiccup should never pop up an error box over your work: note it in a log and carry on.
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate (object s, System.Threading.ThreadExceptionEventArgs e) { LogError(e.Exception); };
+                AppDomain.CurrentDomain.UnhandledException += delegate (object s, UnhandledExceptionEventArgs e) { LogError(e.ExceptionObject as Exception); };
                 Application.EnableVisualStyles();
                 Bitmap sheet = LoadSheet();
                 if (sheet == null)
@@ -43,6 +47,20 @@ namespace Luci
                 }
                 Application.Run(new PetForm(sheet));
             }
+        }
+
+        /// %APPDATA%\Luci\error.log, newest at the bottom (send this file if Luci misbehaves)
+        public static void LogError(Exception ex)
+        {
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Luci");
+                Directory.CreateDirectory(dir);
+                string file = Path.Combine(dir, "error.log");
+                if (File.Exists(file) && new FileInfo(file).Length > 200000) File.Delete(file);
+                File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + (ex == null ? "unknown error" : ex.ToString()) + "\r\n\r\n");
+            }
+            catch { }
         }
 
         static Bitmap LoadSheet()
