@@ -84,7 +84,7 @@ namespace Luci
         { Name = name; Row = row; Count = count; Fps = fps; Loop = loop; LoopStart = loopStart; }
     }
 
-    enum Mode { Idle, Walk, Run, Sit, Sleep, Play, Stretch, Chase, Air, Drag, Fetch, Mail }
+    enum Mode { Idle, Walk, Run, Sit, Sleep, Play, Stretch, Chase, Air, Drag, Mail }
 
     partial class PetForm : Form
     {
@@ -143,23 +143,9 @@ namespace Luci
         [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
-        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-        [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
-        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
-        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
         [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
-        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr hIcon);
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        struct SHFILEINFO
-        {
-            public IntPtr hIcon; public int iIcon; public uint dwAttributes;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
-        }
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        static extern IntPtr SHGetFileInfo(string path, uint attrs, ref SHFILEINFO info, uint size, uint flags);
-        const int WM_HOTKEY = 0x312, HOTKEY_FIND = 1;
+        const int WM_HOTKEY = 0x312;
         const uint MOD_ALT = 0x1, MOD_CONTROL = 0x2, MOD_NOREPEAT = 0x4000;
 
         // ------------------------------------------------------------------ state
@@ -197,10 +183,6 @@ namespace Luci
         readonly List<double> clickTimes = new List<double>();
         double lastClickAt = -10, pendingClickAt = -1;
         Point lastClickPos;
-
-        // file finder
-        FinderForm finder;
-        bool searching;
 
         // window
         int lastLeft = int.MinValue, lastTop, lastRow = -1, lastFrame = -1, lastDir;
@@ -264,7 +246,6 @@ namespace Luci
             cursor = lastCursor = Cursor.Position;
             Render(true);
             timer.Start();
-            RegisterHotKey(Handle, HOTKEY_FIND, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, (uint)Keys.F);  // Ctrl+Alt+F: find a file
             RegisterHotKey(Handle, HOTKEY_CHAT, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, (uint)Keys.M);  // Ctrl+Alt+M: chat
             chat = new ChatCenter(this);
             tray.BalloonTipClicked += delegate { OpenChat(); };
@@ -404,7 +385,7 @@ namespace Luci
                 SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
 
-            // a single click waits out the double-click time, so a double-click can open the finder
+            // a single click waits out the double-click time, so a double-click can open the chat
             if (pendingClickAt > 0 && now >= pendingClickAt) { pendingClickAt = -1; OnPetClicked(); }
             if (mailQueue.Count > 0 && CanStartMail) StartMail(true);
 
@@ -493,7 +474,6 @@ namespace Luci
                 }
 
                 case Mode.Sit:
-                    if (finder != null && phase == 0) modeT = 0;   // keeps you company while you search
                     if (phase == 0 && modeT > modeDur)
                     {
                         if (energy < 0.3 && rnd.NextDouble() < 0.7) { EnterSleep(true, false); break; }
@@ -521,8 +501,7 @@ namespace Luci
 
                 case Mode.Play:
                     energy -= dt * 0.015;
-                    if (searching) modeT = 0;                      // rummaging until results arrive
-                    if (modeT > modeDur) EnterMode(rnd.NextDouble() < 0.3 || finder != null ? Mode.Sit : Mode.Idle);
+                    if (modeT > modeDur) EnterMode(rnd.NextDouble() < 0.3 ? Mode.Sit : Mode.Idle);
                     break;
 
                 case Mode.Stretch:
@@ -535,10 +514,6 @@ namespace Luci
 
                 case Mode.Air:
                     StepAir(dt, L, R, ground, work);
-                    break;
-
-                case Mode.Fetch:
-                    StepFetch(dt, now, L, R, ground);
                     break;
 
                 case Mode.Mail:
@@ -629,13 +604,6 @@ namespace Luci
                 else if (vy < 0.5 * r) forcedFrame = 4;
                 else forcedFrame = 5;
 
-                if (fetchGrabPending && vy >= 0)
-                {
-                    fetchGrabPending = false;
-                    carrying = true;                 // got it!
-                    forcedFrame = 3;
-                }
-
                 if (fy >= ground && vy > 0)
                 {
                     hardLanding = vy > 900 * scale;
@@ -658,8 +626,6 @@ namespace Luci
         // ================================================================== mode changes
         void EnterMode(Mode m)
         {
-            // anything that interrupts a fetch (a click, being dragged...) still delivers the file
-            if (fetchPath != null && m != Mode.Fetch) FinishFetch(false);
             if (mailActive && m != Mode.Mail) FinishMail();
             mode = m; phase = 0; modeT = 0; forcedFrame = -1;
             switch (m)
@@ -699,8 +665,6 @@ namespace Luci
                     break;
                 case Mode.Sleep:
                     EnterSleep(false, false); return;
-                case Mode.Fetch:
-                    SetAnim("idle"); break;
                 case Mode.Mail:
                     SetAnim("run"); break;
             }
@@ -737,7 +701,6 @@ namespace Luci
 
         void ChooseNext(double now)
         {
-            if (finder != null) { EnterMode(Mode.Sit); return; }
             bool away = now - lastMouseMove > 120;
             if (away && rnd.NextDouble() < 0.7) { EnterSleep(false, true); return; }
             if (energy < 0.18) { if (rnd.NextDouble() < 0.75) EnterSleep(false, false); else EnterMode(Mode.Sit); return; }
@@ -831,7 +794,7 @@ namespace Luci
                 StartJump(0, 12 * scale, Mode.Run);
                 return;
             }
-            if (isDouble) { pendingClickAt = -1; OpenFinder(); return; }
+            if (isDouble) { pendingClickAt = -1; OpenChat(); return; }
             pendingClickAt = now + SystemInformation.DoubleClickTime / 1000.0;
         }
 
@@ -850,180 +813,12 @@ namespace Luci
             energy = Math.Min(1, energy + 0.05);
         }
 
-        // ================================================================== file finder
-        public void OpenFinder()
-        {
-            if (finder == null || finder.IsDisposed)
-            {
-                finder = new FinderForm(this);
-                finder.PlaceAbove(new Point((int)fx, (int)(fy - 44 * scale)));
-                finder.Show();
-                if (mode != Mode.Air && mode != Mode.Drag) StartJump(0, 18 * scale, Mode.Sit);  // "I'll help!"
-            }
-            else
-            {
-                finder.Activate();
-            }
-        }
-
-        public void OnFinderClosed()
-        {
-            finder = null;
-            searching = false;
-            if (mode == Mode.Sit && phase == 0) modeT = modeDur;   // stand up and carry on
-        }
-
-        public void OnSearchStarted()
-        {
-            searching = true;
-            if (mode != Mode.Air && mode != Mode.Drag) { playOverride = 1; EnterMode(Mode.Play); }   // rummaging
-        }
-
-        public void OnFinderIdle()
-        {
-            searching = false;
-        }
-
-        public void OnSearchFinished(int count)
-        {
-            searching = false;
-            if (mode == Mode.Air || mode == Mode.Drag) return;
-            if (count > 0) StartJump(0, 22 * scale, Mode.Sit);                 // found it!
-            else EnterMode(Mode.Sit);
-        }
-
-        public void OnFileOpened()
-        {
-            if (mode != Mode.Air && mode != Mode.Drag) StartJump(0, 26 * scale, Mode.Idle);
-        }
-
-        // ================================================================== fetch
-        // Luci runs to the File Explorer window, jumps up, grabs the file, brings it back and opens it.
-        string fetchPath;
-        int fetchStage;
-        double fetchStart, fetchHomeX;
-        Rectangle? fetchTarget;
-        bool fetchGrabPending, carrying;
+        // ================================================================== carrying
+        // the envelope Luci holds above its head on a mail run
+        bool carrying;
         CarryWindow carry;
 
-        public void Fetch(string path)
-        {
-            if (fetchPath != null) FinishFetch(false);
-            fetchPath = path;
-            fetchStage = 0;
-            fetchStart = clock.Elapsed.TotalSeconds;
-            fetchHomeX = fx;
-            fetchTarget = null;
-            fetchGrabPending = carrying = false;
-            if (carry == null) carry = new CarryWindow();
-            carry.SetImage(FileIcon(path), 20 * scale);
-            try { Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch { }   // the file waits in Explorer
-            if (mode == Mode.Air) afterAir = Mode.Fetch;          // mid-hop: go after landing
-            else if (mode == Mode.Drag) FinishFetch(false);       // being held: just open it
-            else EnterMode(Mode.Fetch);
-        }
-
-        void StepFetch(double dt, double now, double L, double R, double ground)
-        {
-            if (fetchPath == null) { EnterMode(Mode.Idle); return; }
-            if (now - fetchStart > 20) { FinishFetch(true); return; }   // never get stuck
-            switch (fetchStage)
-            {
-                case 0:   // wait for the Explorer window to come up
-                {
-                    SetAnimIf("idle");
-                    Rectangle? r = now - fetchStart > 0.45 ? FrontExplorerWindow() : null;
-                    if (r.HasValue) { fetchTarget = r; fetchStage = 1; }
-                    else if (now - fetchStart > 2.5) fetchStage = 1;
-                    break;
-                }
-                case 1:   // run underneath it
-                {
-                    double tx = fetchTarget.HasValue ? fetchTarget.Value.Left + fetchTarget.Value.Width / 2.0 : fx;
-                    tx = Math.Max(L, Math.Min(R, tx));
-                    if (Math.Abs(tx - fx) > 2)
-                    {
-                        dir = tx > fx ? 1 : -1;
-                        SetAnimIf("run");
-                        fx += dir * Math.Min(Math.Abs(tx - fx), RunSpeed * 1.2 * dt);
-                    }
-                    else
-                    {
-                        // leap so the head reaches the bottom edge of the Explorer window
-                        double reach = fetchTarget.HasValue ? ground - fetchTarget.Value.Bottom : 0;
-                        double height = Math.Max(26 * scale, Math.Min(reach - 36 * scale, 900 * scale));
-                        fetchStage = 2;
-                        fetchGrabPending = true;
-                        StartJump(0, height, Mode.Fetch);
-                    }
-                    break;
-                }
-                case 2:   // landed holding the file: bring it back
-                {
-                    double tx = Math.Max(L, Math.Min(R, fetchHomeX));
-                    if (Math.Abs(tx - fx) > 2)
-                    {
-                        dir = tx > fx ? 1 : -1;
-                        SetAnimIf("run");
-                        fx += dir * Math.Min(Math.Abs(tx - fx), RunSpeed * dt);
-                    }
-                    else
-                    {
-                        fetchStage = 3;
-                        StartJump(0, 22 * scale, Mode.Fetch);   // ta-da!
-                    }
-                    break;
-                }
-                default:  // present it
-                    FinishFetch(true);
-                    break;
-            }
-        }
-
-        void FinishFetch(bool celebrate)
-        {
-            if (fetchPath == null) return;
-            string path = fetchPath;
-            fetchPath = null;
-            carrying = fetchGrabPending = false;
-            if (carry != null) carry.HideCarry();
-            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch { }
-            if (celebrate) { playOverride = 1.5; EnterMode(Mode.Play); }
-        }
-
-        // the top-most visible File Explorer window
-        static Rectangle? FrontExplorerWindow()
-        {
-            Rectangle? found = null;
-            EnumWindows(delegate (IntPtr h, IntPtr l)
-            {
-                if (!IsWindowVisible(h) || IsIconic(h)) return true;
-                var sb = new StringBuilder(64);
-                GetClassName(h, sb, 64);
-                if (sb.ToString() != "CabinetWClass") return true;
-                RECT r;
-                if (GetWindowRect(h, out r) && r.Right - r.Left > 200 && r.Bottom - r.Top > 120)
-                {
-                    found = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
-                    return false;   // windows come top-most first
-                }
-                return true;
-            }, IntPtr.Zero);
-            return found;
-        }
-
-        static Bitmap FileIcon(string path)
-        {
-            var info = new SHFILEINFO();
-            SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf(typeof(SHFILEINFO)), 0x100 /* SHGFI_ICON | large */);
-            if (info.hIcon == IntPtr.Zero) return SystemIcons.Application.ToBitmap();
-            Bitmap bmp;
-            using (Icon ic = Icon.FromHandle(info.hIcon)) bmp = ic.ToBitmap();
-            DestroyIcon(info.hIcon);
-            return bmp;
-        }
-
-        // keep the grabbed file's icon in Luci's flippers, just above the head
+        // keep the envelope in Luci's flippers, just above the head
         void UpdateCarry()
         {
             if (!carrying || carry == null) return;
@@ -1032,7 +827,7 @@ namespace Luci
             carry.MoveTo((int)Math.Round(fx - size / 2.0), top);
         }
 
-        // A tiny click-through layered window that shows the carried file's icon.
+        // A tiny click-through layered window that shows what Luci is carrying.
         class CarryWindow : Form
         {
             IntPtr hbmp = IntPtr.Zero;
@@ -1165,10 +960,8 @@ namespace Luci
             var title = new ToolStripMenuItem("Luci") { Enabled = false };
             menu.Items.Add(title);
             menu.Items.Add(new ToolStripSeparator());
-            var findItem = new ToolStripMenuItem("Find a file...", null, delegate { OpenFinder(); });
-            findItem.Font = new Font(findItem.Font, FontStyle.Bold);
-            menu.Items.Add(findItem);
             chatItem = new ToolStripMenuItem("Chat...", null, delegate { OpenChat(); });
+            chatItem.Font = new Font(chatItem.Font, FontStyle.Bold);
             chatItem.ShortcutKeyDisplayString = "Ctrl+Alt+M";
             menu.Items.Add(chatItem);
             menu.Items.Add("Come here", null, delegate { CallHere(); });
@@ -1297,14 +1090,12 @@ namespace Luci
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_FIND) { OpenFinder(); return; }
             if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_CHAT) { OpenChat(); return; }
             base.WndProc(ref m);
         }
 
         void Quit()
         {
-            UnregisterHotKey(Handle, HOTKEY_FIND);
             UnregisterHotKey(Handle, HOTKEY_CHAT);
             if (chat != null) chat.Goodbye();
             timer.Stop();

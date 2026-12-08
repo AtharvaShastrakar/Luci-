@@ -923,11 +923,11 @@ namespace Luci
         {
             get
             {
-                return !mailActive && fetchPath == null && mode != Mode.Air && mode != Mode.Drag && mode != Mode.Fetch && mode != Mode.Mail;
+                return !mailActive && mode != Mode.Air && mode != Mode.Drag && mode != Mode.Mail;
             }
         }
 
-        bool Free { get { return mode != Mode.Air && mode != Mode.Drag && !mailActive && fetchPath == null; } }
+        bool Free { get { return mode != Mode.Air && mode != Mode.Drag && !mailActive; } }
 
         public void OpenChat() { chat.OpenWindow(); }
 

@@ -16,11 +16,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "Compiling..."
 NATIVE="$(uname -m)"
-swiftc -O -swift-version 5 -target "$NATIVE-apple-macos11.0" main.swift FileFinder.swift Chat.swift -o "$TMP/Luci-$NATIVE"
+swiftc -O -swift-version 5 -target "$NATIVE-apple-macos11.0" main.swift Chat.swift -o "$TMP/Luci-$NATIVE"
 # Also try the other architecture so the app runs on both Apple silicon and Intel Macs;
 # some toolchains can't do this, and then the app is built for this Mac's chip only.
 OTHER=$([[ "$NATIVE" == "arm64" ]] && echo x86_64 || echo arm64)
-if swiftc -O -swift-version 5 -target "$OTHER-apple-macos11.0" main.swift FileFinder.swift Chat.swift -o "$TMP/Luci-$OTHER" 2>/dev/null; then
+if swiftc -O -swift-version 5 -target "$OTHER-apple-macos11.0" main.swift Chat.swift -o "$TMP/Luci-$OTHER" 2>/dev/null; then
   lipo -create "$TMP/Luci-$NATIVE" "$TMP/Luci-$OTHER" -output "$BIN"
   echo "Universal build (arm64 + x86_64)"
 else

@@ -32,7 +32,7 @@ let DEFS: [AnimDef] = [
 ]
 func def(_ name: String) -> AnimDef { DEFS.first { $0.name == name } ?? DEFS[0] }
 
-enum Mode { case idle, walk, run, sit, sleep, play, stretch, chase, air, drag, fetch, mail }
+enum Mode { case idle, walk, run, sit, sleep, play, stretch, chase, air, drag, mail }
 
 // MARK: - Sprite sheet
 
@@ -142,10 +142,8 @@ final class Pet: NSObject {
     var clickTimes: [Double] = []
     var pendingClickAt: Double? = nil
 
-    var finder: FinderController?
     var chat: ChatCenter!
     var chatItem: NSMenuItem!
-    var searching = false
 
     var lastKey = "", lastOrigin = CGPoint(x: -1e9, y: -1e9)
     var curRow = 0, curFrame = 0
@@ -266,7 +264,7 @@ final class Pet: NSObject {
         mouseSpeed = mouseSpeed * 0.85 + (dt > 0 ? d / CGFloat(dt) : 0) * 0.15
         lastCursor = cursor
 
-        // a single click waits out the double-click time, so a double-click can open the finder
+        // a single click waits out the double-click time, so a double-click can open the chat
         if let p = pendingClickAt, t >= p { pendingClickAt = nil; clicked() }
         if !mailQueue.isEmpty && canStartMail { startMail(incoming: true) }
 
@@ -307,7 +305,6 @@ final class Pet: NSObject {
             }
 
         case .sit:
-            if finder != nil && phase == 0 { modeT = 0 }   // keeps you company while you search
             if phase == 0 && modeT > modeDur {
                 if energy < 0.3 && Double.random(in: 0..<1) < 0.7 { enterSleep(alreadySitting: true, away: false); break }
                 phase = 1
@@ -328,8 +325,7 @@ final class Pet: NSObject {
 
         case .play:
             energy -= dt * 0.015
-            if searching { modeT = 0 }                     // rummaging until results arrive
-            if modeT > modeDur { enter(Double.random(in: 0..<1) < 0.3 || finder != nil ? .sit : .idle) }
+            if modeT > modeDur { enter(Double.random(in: 0..<1) < 0.3 ? .sit : .idle) }
 
         case .stretch:
             if animDone { enter(.idle) }
@@ -339,9 +335,6 @@ final class Pet: NSObject {
 
         case .air:
             stepAir(dt, a.left, a.right, a.ground, a.work)
-
-        case .fetch:
-            stepFetch(fdt, now, a.left, a.right, a.ground)
 
         case .mail:
             stepMail(fdt, now)
@@ -411,12 +404,6 @@ final class Pet: NSObject {
             else if vy < 0.5 * r { forcedFrame = 4 }
             else { forcedFrame = 5 }
 
-            if fetchGrabPending && vy >= 0 {
-                fetchGrabPending = false
-                carrying = true                 // got it!
-                forcedFrame = 3
-            }
-
             if fy >= ground && vy > 0 {
                 hardLanding = vy > 900 * scale
                 fy = ground; vy = 0; vx = 0
@@ -437,8 +424,6 @@ final class Pet: NSObject {
     // MARK: mode changes
 
     func enter(_ m: Mode) {
-        // anything that interrupts a fetch (a click, being dragged...) still delivers the file
-        if fetchURL != nil && m != .fetch { finishFetch(thenCelebrate: false) }
         if mailActive && m != .mail { finishMail() }
         mode = m; phase = 0; modeT = 0; forcedFrame = -1
         switch m {
@@ -471,8 +456,6 @@ final class Pet: NSObject {
             setAnim("walk")
         case .sleep:
             enterSleep(alreadySitting: false, away: false); return
-        case .fetch:
-            setAnim("idle")
         case .mail:
             setAnim("run")
         case .air, .drag:
@@ -505,7 +488,6 @@ final class Pet: NSObject {
     }
 
     func chooseNext(_ now: Double) {
-        if finder != nil { enter(.sit); return }
         let away = now - lastMouseMove > 120
         if away && Double.random(in: 0..<1) < 0.7 { enterSleep(alreadySitting: false, away: true); return }
         if energy < 0.18 {
@@ -582,7 +564,7 @@ final class Pet: NSObject {
             startJump(0, height: 12 * scale, after: .run)
             return
         }
-        if isDouble { pendingClickAt = nil; openFinder(); return }
+        if isDouble { pendingClickAt = nil; openChat(); return }
         pendingClickAt = t + NSEvent.doubleClickInterval
     }
 
@@ -596,48 +578,8 @@ final class Pet: NSObject {
         energy = min(1, energy + 0.05)
     }
 
-    // MARK: file finder
+    // MARK: carrying: the envelope Luci holds above its head
 
-    @objc func openFinder() {
-        if let f = finder { f.bringToFront(); return }
-        let f = FinderController(pet: self)
-        finder = f
-        f.show(abovePetHead: CGPoint(x: fx, y: fy - 44 * scale), on: screen(at: bodyPoint))
-        if !busy { startJump(0, height: 18 * scale, after: .sit) }   // "I'll help!"
-    }
-
-    func finderClosed() {
-        finder = nil
-        searching = false
-        if mode == .sit && phase == 0 { modeT = modeDur }            // stand up and carry on
-    }
-
-    func searchStarted() {
-        searching = true
-        if !busy { playOverride = 1; enter(.play) }                   // rummaging
-    }
-
-    func finderIdle() { searching = false }
-
-    func searchFinished(count: Int) {
-        searching = false
-        if busy { return }
-        if count > 0 { startJump(0, height: 22 * scale, after: .sit) } // found it!
-        else { enter(.sit) }
-    }
-
-    func fileOpened() {
-        if !busy { startJump(0, height: 26 * scale, after: .idle) }
-    }
-
-    // MARK: fetch — run to the Finder window, jump up, grab the file, bring it back, open it
-
-    var fetchURL: URL?
-    var fetchStage = 0
-    var fetchStart = 0.0
-    var fetchHomeX: CGFloat = 0
-    var fetchTarget: CGRect?
-    var fetchGrabPending = false
     var carrying = false
 
     lazy var carryPanel: NSPanel = {
@@ -654,92 +596,7 @@ final class Pet: NSObject {
         return p
     }()
 
-    func fetch(_ url: URL) {
-        if fetchURL != nil { finishFetch(thenCelebrate: false) }
-        fetchURL = url
-        fetchStage = 0
-        fetchStart = now
-        fetchHomeX = fx
-        fetchTarget = nil
-        fetchGrabPending = false
-        carrying = false
-        (carryPanel.contentView as? NSImageView)?.image = NSWorkspace.shared.icon(forFile: url.path)
-        NSWorkspace.shared.activateFileViewerSelecting([url])     // the file waits in Finder
-        switch mode {
-        case .air: afterAir = .fetch                              // mid-hop: go after landing
-        case .drag: finishFetch(thenCelebrate: false)             // being held: just open it
-        default: enter(.fetch)
-        }
-    }
-
-    func stepFetch(_ dt: CGFloat, _ now: Double, _ L: CGFloat, _ R: CGFloat, _ ground: CGFloat) {
-        if fetchURL == nil { enter(.idle); return }
-        if now - fetchStart > 20 { finishFetch(thenCelebrate: true); return }   // never get stuck
-        switch fetchStage {
-        case 0:   // wait for the Finder window to come up
-            setAnimIf("idle")
-            if now - fetchStart > 0.45, let r = frontFinderWindow() { fetchTarget = r; fetchStage = 1 }
-            else if now - fetchStart > 2.5 { fetchStage = 1 }
-        case 1:   // run underneath it
-            let tx = min(max(fetchTarget?.midX ?? fx, L), R)
-            if abs(tx - fx) > 2 {
-                dir = tx > fx ? 1 : -1
-                setAnimIf("run")
-                fx += dir * min(abs(tx - fx), runSpeed * 1.2 * dt)
-            } else {
-                // leap so the head reaches the bottom edge of the Finder window
-                let reach = fetchTarget.map { ground - $0.maxY } ?? 0
-                let height = max(26 * scale, min(reach - 36 * scale, 900 * scale))
-                fetchStage = 2
-                fetchGrabPending = true
-                startJump(0, height: height, after: .fetch)
-            }
-        case 2:   // landed holding the file: bring it back
-            let tx = min(max(fetchHomeX, L), R)
-            if abs(tx - fx) > 2 {
-                dir = tx > fx ? 1 : -1
-                setAnimIf("run")
-                fx += dir * min(abs(tx - fx), runSpeed * dt)
-            } else {
-                fetchStage = 3
-                startJump(0, height: 22 * scale, after: .fetch)   // ta-da!
-            }
-        default:  // present it
-            finishFetch(thenCelebrate: true)
-        }
-    }
-
-    func finishFetch(thenCelebrate: Bool) {
-        guard let url = fetchURL else { return }
-        fetchURL = nil
-        carrying = false
-        fetchGrabPending = false
-        carryPanel.orderOut(nil)
-        if ProcessInfo.processInfo.environment["LUCI_DRYRUN"] == "1" {
-            FileHandle.standardError.write("OPEN \(url.path)\n".data(using: .utf8)!)
-        } else {
-            NSWorkspace.shared.open(url)
-        }
-        if thenCelebrate { playOverride = 1.5; enter(.play) }
-    }
-
-    /// The front-most Finder window, in top-left-origin coordinates (needs no permissions).
-    func frontFinderWindow() -> CGRect? {
-        guard let finderPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.processIdentifier,
-              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
-        else { return nil }
-        for w in list {
-            guard (w[kCGWindowOwnerPID as String] as? Int32) == finderPID,
-                  (w[kCGWindowLayer as String] as? Int) == 0,
-                  let b = w[kCGWindowBounds as String] as? [String: Any],
-                  let r = CGRect(dictionaryRepresentation: b as CFDictionary),
-                  r.width > 200, r.height > 120 else { continue }
-            return r
-        }
-        return nil
-    }
-
-    /// keep the grabbed file's icon in Luci's flippers, just above the head
+    /// keep the envelope in Luci's flippers, just above the head
     func updateCarry() {
         guard carrying else { return }
         let size = 20 * scale
@@ -762,7 +619,7 @@ final class Pet: NSObject {
     var bubbleSize = NSSize.zero
 
     var canStartMail: Bool {
-        !mailActive && fetchURL == nil &&
+        !mailActive &&
             [Mode.idle, .walk, .run, .sit, .sleep, .play, .stretch, .chase].contains(mode)
     }
 
@@ -779,7 +636,7 @@ final class Pet: NSObject {
 
     func chatMessageArrived(from: String, text: String, quiet: Bool) {
         if quiet {                                  // you're already reading the chat
-            if !busy && !mailActive && fetchURL == nil { startJump(0, height: 14 * scale, after: mode == .sleep ? .idle : mode) }
+            if !busy && !mailActive { startJump(0, height: 14 * scale, after: mode == .sleep ? .idle : mode) }
             return
         }
         NSSound(named: "Pop")?.play()
@@ -791,11 +648,11 @@ final class Pet: NSObject {
     func chatPoked(by name: String) {
         NSSound(named: "Tink")?.play()
         showBubble(title: "", body: "👉 \(name) poked you!", seconds: 6)
-        if !busy && !mailActive && fetchURL == nil { playOverride = 2; startJump(0, height: 46 * scale, after: .play) }
+        if !busy && !mailActive { playOverride = 2; startJump(0, height: 46 * scale, after: .play) }
     }
 
     func chatPokeSent() {
-        if !busy && !mailActive && fetchURL == nil { startJump(0, height: 18 * scale, after: .idle) }
+        if !busy && !mailActive { startJump(0, height: 18 * scale, after: .idle) }
     }
 
     func chatMessageSent() {
@@ -805,7 +662,7 @@ final class Pet: NSObject {
     func chatPartnerJoined(_ name: String) {
         chatUnreadChanged()
         showBubble(title: "", body: "💕 \(name) is linked with me now!", seconds: 8)
-        if !busy && !mailActive && fetchURL == nil { playOverride = 2.5; startJump(0, height: 34 * scale, after: .play) }
+        if !busy && !mailActive { playOverride = 2.5; startJump(0, height: 34 * scale, after: .play) }
     }
 
     /// sending: run off the nearest screen edge holding the envelope, come back empty-handed.
@@ -971,8 +828,6 @@ final class Pet: NSObject {
         title.isEnabled = false
         menu.addItem(title)
         menu.addItem(.separator())
-        let findItem = add("Find a File…", #selector(openFinder), key: "f")
-        findItem.keyEquivalentModifierMask = [.control, .option]   // shows the global ⌃⌥F shortcut
         chatItem = add("Chat…", #selector(openChat), key: "m")
         chatItem.keyEquivalentModifierMask = [.control, .option]
         add("Come here", #selector(comeHere))
@@ -1139,37 +994,28 @@ let pet = Pet(sheet: sheet)
 pet.chat = ChatCenter(pet: pet)
 pet.chatUnreadChanged()
 
-// Global shortcut ⌃⌥F opens the file finder from anywhere (no extra permissions needed).
-var findHotKey: EventHotKeyRef?
+// Global shortcut ⌃⌥M opens Luci Chat from anywhere (no extra permissions needed).
 var chatHotKey: EventHotKeyRef?
 do {
     var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
-        var hk = EventHotKeyID()
-        GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                          nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
-        let which = hk.id
-        DispatchQueue.main.async { if which == 2 { pet.openChat() } else { pet.openFinder() } }
+    InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+        DispatchQueue.main.async { pet.openChat() }
         return noErr
     }, 1, &spec, nil, nil)
-    let hotKeyID = EventHotKeyID(signature: OSType(0x4C55_4349), id: 1)   // 'LUCI'
-    let hotKeyStatus = RegisterEventHotKey(UInt32(kVK_ANSI_F), UInt32(controlKey | optionKey), hotKeyID,
-                                           GetApplicationEventTarget(), 0, &findHotKey)
-    // ⌃⌥M opens Luci Chat
-    RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey), EventHotKeyID(signature: OSType(0x4C55_4349), id: 2),
-                        GetApplicationEventTarget(), 0, &chatHotKey)
+    let hotKeyStatus = RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey),
+                                           EventHotKeyID(signature: OSType(0x4C55_4349), id: 2),   // 'LUCI'
+                                           GetApplicationEventTarget(), 0, &chatHotKey)
     if ProcessInfo.processInfo.environment["LUCI_DEBUG"] == "1" {
         FileHandle.standardError.write("HOTKEY status=\(hotKeyStatus)\n".data(using: .utf8)!)
     }
 }
 
-// Test hook, only when launched with LUCI_DEBUG=1: drive the finder from the terminal with
-//   distributed notifications named "com.luci.debug" (object: "open", "type:<text>", "state").
+// Test hook, only when launched with LUCI_DEBUG=1: drive the chat from the terminal with
+//   distributed notifications named "com.luci.debug" (object: "chat", "chatsend:<text>", "chatstate"...).
 if ProcessInfo.processInfo.environment["LUCI_DEBUG"] == "1" {
     DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.luci.debug"), object: nil, queue: .main) { note in
         let cmd = note.object as? String ?? ""
-        if cmd == "open" { pet.openFinder() }
-        else if cmd == "chat" { pet.openChat() }
+        if cmd == "chat" { pet.openChat() }
         else if cmd.hasPrefix("chatsend:") { pet.chat.sendText(String(cmd.dropFirst(9))) }
         else if cmd == "chatpoke" { pet.chat.sendPoke() }
         else if cmd == "chatclose" { pet.chat.window?.window.performClose(nil) }
@@ -1191,24 +1037,6 @@ if ProcessInfo.processInfo.environment["LUCI_DEBUG"] == "1" {
                 "entries=\(c.entries.map { "\($0.mine ? ">" : "<")\($0.kind):\($0.text)\($0.failed == true ? "!" : "")\($0.sending == true ? "~" : "")" }) " +
                 "mode=\(pet.mode) mail=\(pet.mailActive) stage=\(pet.mailStage) fx=\(Int(pet.fx)) alpha=\(pet.panel.alphaValue) " +
                 "bubble=\(pet.bubble?.isVisible ?? false) carry=\(pet.carrying)\n").data(using: .utf8)!)
-        }
-        else if cmd.hasPrefix("fetch:") { pet.fetch(URL(fileURLWithPath: String(cmd.dropFirst(6)))) }
-        else if cmd.hasPrefix("type:"), let f = pet.finder {
-            f.field.stringValue = String(cmd.dropFirst(5)); f.searchChanged()
-        } else if cmd.hasPrefix("snap:"), let v = pet.finder?.panel.contentView,
-                  let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
-            v.cacheDisplay(in: v.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: String(cmd.dropFirst(5))))
-        } else if cmd == "views", let v = pet.finder?.panel.contentView {
-            for s in v.subviews {
-                FileHandle.standardError.write("VIEW \(s.className) frame=\(s.frame) hidden=\(s.isHidden)\n".data(using: .utf8)!)
-            }
-        } else if cmd == "state" {
-            let f = pet.finder
-            FileHandle.standardError.write(("STATE appActive=\(NSApp.isActive) finder=\(f != nil) visible=\(f?.panel.isVisible ?? false) " +
-                "key=\(f?.panel.isKeyWindow ?? false) keyWindow=\(String(describing: NSApp.keyWindow?.title)) " +
-                "firstResponder=\(String(describing: f?.panel.firstResponder?.className)) results=\(f?.results.count ?? -1) " +
-                "status=\(f?.status.stringValue ?? "-") frame=\(f?.panel.frame ?? .zero)\n").data(using: .utf8)!)
         }
     }
 }

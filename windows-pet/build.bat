@@ -17,8 +17,8 @@ taskkill /im Luci.exe /f >nul 2>&1
 "%CSC%" /nologo /target:winexe /optimize+ /out:Luci.exe ^
   /win32icon:luci.ico ^
   /resource:penguin_spritesheet.png,penguin_spritesheet.png ^
-  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Data.dll /r:System.Runtime.Serialization.dll ^
-  Luci.cs FileFinder.cs ChatProtocol.cs Chat.cs
+  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Runtime.Serialization.dll ^
+  Luci.cs ChatProtocol.cs Chat.cs
 if errorlevel 1 (
   echo.
   echo Build failed - see the errors above.
